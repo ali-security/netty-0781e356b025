@@ -25,7 +25,9 @@ import org.junit.jupiter.api.Test;
 import java.util.HashMap;
 import java.util.Map;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -105,5 +107,67 @@ public class SpdyHttpDecoderTest {
         ((FullHttpMessage) decoded).release();
 
         ch.finishAndReleaseAll();
+    }
+
+    @Test
+    public void testRstStreamReleasesBufferedMessage() {
+        Map<Integer, FullHttpMessage> messageMap = new HashMap<>();
+        EmbeddedChannel ch = newChannel(messageMap);
+        assertFalse(ch.writeInbound(newNonFinalSynStream(1)));
+        FullHttpMessage buffered = messageMap.get(1);
+        assertNotNull(buffered);
+
+        assertFalse(ch.writeInbound(new DefaultSpdyRstStreamFrame(1, SpdyStreamStatus.CANCEL)));
+        assertFalse(messageMap.containsKey(1));
+        assertEquals(0, buffered.refCnt());
+        ch.finishAndReleaseAll();
+    }
+
+    @Test
+    public void testDuplicateSynStreamReleasesReplacedMessage() {
+        Map<Integer, FullHttpMessage> messageMap = new HashMap<>();
+        EmbeddedChannel ch = newChannel(messageMap);
+        assertFalse(ch.writeInbound(newNonFinalSynStream(1)));
+        FullHttpMessage first = messageMap.get(1);
+        assertNotNull(first);
+
+        assertFalse(ch.writeInbound(newNonFinalSynStream(1)));
+        FullHttpMessage second = messageMap.get(1);
+        assertNotNull(second);
+        assertEquals(0, first.refCnt());
+        assertEquals(1, second.refCnt());
+        ch.finishAndReleaseAll();
+        assertEquals(0, second.refCnt());
+    }
+
+    @Test
+    public void testHandlerRemovedReleasesBufferedMessages() {
+        Map<Integer, FullHttpMessage> messageMap = new HashMap<>();
+        EmbeddedChannel ch = newChannel(messageMap);
+        assertFalse(ch.writeInbound(newNonFinalSynStream(1)));
+        FullHttpMessage buffered = messageMap.get(1);
+        assertNotNull(buffered);
+
+        ch.pipeline().remove(SpdyHttpDecoder.class);
+        assertTrue(messageMap.isEmpty());
+        assertEquals(0, buffered.refCnt());
+        ch.finishAndReleaseAll();
+    }
+
+    private static EmbeddedChannel newChannel(Map<Integer, FullHttpMessage> messageMap) {
+        return new EmbeddedChannel(
+                new SpdyHttpDecoder(SpdyVersion.SPDY_3_1, 8192, 8192, messageMap,
+                        DefaultHttpHeadersFactory.headersFactory(), DefaultHttpHeadersFactory.trailersFactory()));
+    }
+
+    private static SpdySynStreamFrame newNonFinalSynStream(int streamId) {
+        SpdySynStreamFrame synStream = new DefaultSpdySynStreamFrame(streamId, 0, (byte) 0);
+        synStream.setLast(false);
+        synStream.headers().set(":method", "POST");
+        synStream.headers().set(":path", "/");
+        synStream.headers().set(":version", "HTTP/1.1");
+        synStream.headers().set(":scheme", "https");
+        synStream.headers().set(":host", "netty.io");
+        return synStream;
     }
 }
